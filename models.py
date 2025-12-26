@@ -40,6 +40,28 @@ class Activity(db.Model):
         else:
             return "Just now"
 
+class ChatMessage(db.Model):
+    """Store chat messages between user and AI assistant"""
+    __tablename__ = 'chat_messages'
+    
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    user_id = db.Column(db.String(10), db.ForeignKey('sellers.s_id'), nullable=False)
+    message = db.Column(db.Text, nullable=False)  # User's message
+    response = db.Column(db.Text, nullable=False)  # AI's response
+    action = db.Column(db.String(50), nullable=True)  # Action performed (e.g., 'create_product')
+    timestamp = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'user_id': self.user_id,
+            'message': self.message,
+            'response': self.response,
+            'action': self.action,
+            'timestamp': self.timestamp.strftime('%Y-%m-%d %H:%M:%S')
+        }
+
+
 class Seller(db.Model):
     __tablename__ = 'sellers'
     
@@ -53,6 +75,8 @@ class Seller(db.Model):
     # Relationships
     products = db.relationship('Product', backref='seller', lazy=True, cascade='all, delete-orphan')
     invoices = db.relationship('Invoice', backref='seller', lazy=True, cascade='all, delete-orphan')
+    chat_messages = db.relationship('ChatMessage', backref='seller', lazy=True, cascade='all, delete-orphan')
+
     
     def set_password(self, password):
         self.password = generate_password_hash(password)

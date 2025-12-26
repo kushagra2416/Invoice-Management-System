@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -7,7 +8,10 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    {% block extra_css %}{% endblock %}
+
 </head>
+
 <body>
     {% if session.user_id %}
     <header class="header">
@@ -18,11 +22,24 @@
                     <a href="{{ url_for('seller_dashboard') }}" class="logo"> Invoice Management System</a>
                 </div>
                 <nav class="header-nav">
-                    <a href="{{ url_for('seller_dashboard') }}" class="{% if request.endpoint == 'seller_dashboard' %}active{% endif %}"><i class="fas fa-chart-line"></i> Dashboard</a>
-                    <a href="{{ url_for('seller_products') }}" class="{% if request.endpoint in ['seller_products', 'add_product', 'edit_product'] %}active{% endif %}"><i class="fas fa-box"></i> Products</a>
-                    <a href="{{ url_for('seller_invoices') }}" class="{% if request.endpoint in ['seller_invoices', 'create_invoice', 'edit_invoice'] %}active{% endif %}"><i class="fas fa-file-invoice"></i> Invoices</a>
-                    <a href="{{ url_for('seller_customers') }}" class="{% if request.endpoint in ['seller_customers', 'view_customer_invoices'] %}active{% endif %}"><i class="fas fa-users"></i> Customers</a>
-                    <a href="{{ url_for('create_invoice') }}" class="{% if request.endpoint in ['create_invoice'] %}active{% endif %}"><i class="fas fa-plus"></i> Create Invoice</a>
+                    <a href="{{ url_for('seller_dashboard') }}"
+                        class="{% if request.endpoint == 'seller_dashboard' %}active{% endif %}"><i
+                            class="fas fa-chart-line"></i> Dashboard</a>
+                    <a href="{{ url_for('seller_products') }}"
+                        class="{% if request.endpoint in ['seller_products', 'add_product', 'edit_product'] %}active{% endif %}"><i
+                            class="fas fa-box"></i> Products</a>
+                    <a href="{{ url_for('seller_invoices') }}"
+                        class="{% if request.endpoint in ['seller_invoices', 'create_invoice', 'edit_invoice'] %}active{% endif %}"><i
+                            class="fas fa-file-invoice"></i> Invoices</a>
+                    <a href="{{ url_for('seller_customers') }}"
+                        class="{% if request.endpoint in ['seller_customers', 'view_customer_invoices'] %}active{% endif %}"><i
+                            class="fas fa-users"></i> Customers</a>
+                    <a href="{{ url_for('ai_chat') }}"
+                        class="{% if request.endpoint == 'ai_chat' %}active{% endif %}"><i class="fas fa-robot"></i> AI
+                        Assistant</a>
+                    <a href="{{ url_for('create_invoice') }}"
+                        class="{% if request.endpoint in ['create_invoice'] %}active{% endif %}"><i
+                            class="fas fa-plus"></i> Create Invoice</a>
                 </nav>
                 <div class="user-menu" id="userMenu">
                     <button type="button" class="btn btn-outline btn-sm user-toggle" id="userToggle">
@@ -42,27 +59,31 @@
     </header>
     <main class="main-content">
         <div class="container">
-    {% else %}
-    <main class="auth-main">
-    {% endif %}
-        {% with messages = get_flashed_messages(with_categories=true) %}
-            {% if messages %}
+            {% else %}
+            <main class="auth-main">
+                {% endif %}
+                {% with messages = get_flashed_messages(with_categories=true) %}
+                {% if messages %}
                 <div class="flash-messages">
                     {% for category, message in messages %}
-                        <div class="flash-message flash-{{ category }}">
-                            {{ message }}
-                        </div>
+                    <div class="flash-message flash-{{ category }}">
+                        {{ message }}
+                    </div>
                     {% endfor %}
                 </div>
-            {% endif %}
-        {% endwith %}
-        
-        {% block content %}{% endblock %}
-    {% if session.user_id %}
+                {% endif %}
+                {% endwith %}
+
+                {% block content %}{% endblock %}
+                {% if session.user_id %}
         </div>
-    {% endif %}
+        {% endif %}
     </main>
-    
+
+
     <script src="{{ url_for('static', filename='js/main.js') }}"></script>
+    {% block extra_js %}{% endblock %}
+
 </body>
+
 </html>

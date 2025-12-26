@@ -1,9 +1,12 @@
 from flask import Flask, render_template, request, redirect, url_for, session, flash, jsonify, send_file
 from datetime import datetime
 from config import Config
-from models import db, Seller, Customer, Product, Invoice, InvoiceItem, Activity
+from models import db, Seller, Customer, Product, Invoice, InvoiceItem, Activity, ChatMessage
 from decimal import Decimal
 import io
+import os
+from ai_service import GeminiAIService
+
 
 app = Flask(__name__)
 app.config.from_object(Config)
@@ -793,6 +796,720 @@ def download_invoice(invoice_id):
     buffer.seek(0)
     filename = f"{invoice.invoice_no}.pdf"
     return send_file(buffer, as_attachment=True, download_name=filename, mimetype='application/pdf')
+
+# AI Chat Routes
+@app.route('/seller/ai-chat')
+@login_required
+@role_required('seller')
+def ai_chat():
+    """Render the AI chat interface"""
+    return render_template('seller/ai_chat.html')
+
+@app.route('/api/chat', methods=['POST'])
+@login_required
+@role_required('seller')
+def chat():
+    """Process chat messages and execute commands"""
+    try:
+        data = request.json
+        user_message = data.get('message', '').strip()
+        
+        if not user_message:
+            return jsonify({'success': False, 'error': 'Message cannot be empty'}), 400
+        
+        # Initialize AI service
+        api_key = os.getenv('GEMINI_API_KEY')
+        if not api_key:
+            return jsonify({'success': False, 'error': 'Gemini API key not configured'}), 500
+        
+        ai_service = GeminiAIService(api_key)
+        
+        # Process the command
+        context = {
+            'user_id': session['user_id'],
+            'user_role': session['user_role']
+        }
+        
+        ai_response = ai_service.process_command(user_message, context)
+        
+        # Execute the action
+        action = ai_response.get('action')
+        parameters = ai_response.get('parameters', {})
+        response_message = ai_response.get('response_message', '')
+        
+        result = None
+        error = None
+        
+        try:
+            if action == 'create_product':
+                result = execute_create_product(parameters)
+            elif action == 'list_products':
+                result = execute_list_products(parameters)
+            elif action == 'update_product':
+                result = execute_update_product(parameters)
+            elif action == 'delete_product':
+                result = execute_delete_product(parameters)
+            elif action == 'create_customer':
+                result = execute_create_customer(parameters)
+            elif action == 'list_customers':
+                result = execute_list_customers(parameters)
+            elif action == 'update_customer':
+                result = execute_update_customer(parameters)
+            elif action == 'delete_customer':
+                result = execute_delete_customer(parameters)
+            elif action == 'create_invoice':
+                result = execute_create_invoice(parameters)
+            elif action == 'list_invoices':
+                result = execute_list_invoices(parameters)
+            elif action == 'update_invoice':
+                result = execute_update_invoice(parameters)
+            elif action == 'delete_invoice':
+                result = execute_delete_invoice(parameters)
+            elif action == 'get_stats':
+                result = execute_get_stats(parameters)
+            elif action == 'help':
+                result = get_help_message()
+            elif action == 'clarification_needed':
+                result = {'message': response_message}
+            elif action == 'error':
+                result = {'message': response_message}
+            else:
+                result = {'message': 'I understand you want to do something, but I\'m not sure what. Could you rephrase that?'}
+        
+        except Exception as e:
+            error = str(e)
+            result = {'error': error}
+        
+        # Generate final response message
+        if error:
+            final_message = ai_service.generate_response_message(action, result, error)
+        elif result and 'error' in result:
+            final_message = f"❌ {result['error']}"
+        elif result and 'message' in result:
+            final_message = result['message']
+        else:
+            final_message = ai_service.generate_response_message(action, result)
+            if result:
+                final_message += f"\n\n{format_result(result)}"
+        
+        # Save chat message to database
+        chat_message = ChatMessage(
+            user_id=session['user_id'],
+            message=user_message,
+            response=final_message,
+            action=action
+        )
+        db.session.add(chat_message)
+        db.session.commit()
+        
+        # Log activity
+        log_activity('ai_chat', f'Used AI assistant: {action}')
+        
+        return jsonify({
+            'success': True,
+            'message': user_message,
+            'response': final_message,
+            'action': action,
+            'result': result
+        })
+        
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/chat/history', methods=['GET'])
+@login_required
+@role_required('seller')
+def chat_history():
+    """Get chat history for the current user"""
+    try:
+        limit = request.args.get('limit', 50, type=int)
+        messages = ChatMessage.query.filter_by(user_id=session['user_id']).order_by(ChatMessage.timestamp.desc()).limit(limit).all()
+        
+        return jsonify({
+            'success': True,
+            'messages': [msg.to_dict() for msg in reversed(messages)]
+        })
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+# Helper functions for executing CRUD operations
+def execute_create_product(params):
+    """Create a new product"""
+    name = params.get('name')
+    price = Decimal(str(params.get('price', 0)))
+    description = params.get('description', '')
+    stock = int(params.get('stock', 0))
+    
+    if not name or price <= 0:
+        raise ValueError('Product name and valid price are required')
+    
+    # Generate product ID
+    product_id = generate_next_product_id()
+    
+    new_product = Product(
+        p_id=product_id,
+        p_name=name,
+        p_price=price,
+        p_description=description,
+        p_stock=stock,
+        s_id=session['user_id']
+    )
+    
+    db.session.add(new_product)
+    db.session.commit()
+    
+    log_activity('product_added', f'Added product "{name}" via AI assistant')
+    
+    return {
+        'product_id': product_id,
+        'name': name,
+        'price': float(price),
+        'stock': stock
+    }
+
+def execute_list_products(params):
+    """List products with optional search"""
+    search_query = params.get('search_query', '').strip()
+    
+    query = Product.query.filter_by(s_id=session['user_id'])
+    
+    if search_query:
+        query = query.filter(Product.p_name.ilike(f'%{search_query}%'))
+    
+    products = query.all()
+    
+    return {
+        'count': len(products),
+        'products': [
+            {
+                'id': p.p_id,
+                'name': p.p_name,
+                'price': float(p.p_price),
+                'stock': p.p_stock,
+                'description': p.p_description
+            }
+            for p in products
+        ]
+    }
+
+def execute_update_product(params):
+    """Update an existing product"""
+    identifier = params.get('product_identifier', '').strip()
+    updates = params.get('updates', {})
+    
+    if not identifier:
+        raise ValueError('Product identifier is required')
+    
+    # Find product by ID or name
+    product = Product.query.filter_by(p_id=identifier, s_id=session['user_id']).first()
+    if not product:
+        product = Product.query.filter_by(p_name=identifier, s_id=session['user_id']).first()
+    
+    if not product:
+        raise ValueError(f'Product "{identifier}" not found')
+    
+    # Apply updates
+    if 'name' in updates:
+        product.p_name = updates['name']
+    if 'price' in updates:
+        product.p_price = Decimal(str(updates['price']))
+    if 'stock' in updates:
+        product.p_stock = int(updates['stock'])
+    if 'description' in updates:
+        product.p_description = updates['description']
+    
+    db.session.commit()
+    log_activity('product_updated', f'Updated product "{product.p_name}" via AI assistant')
+    
+    return {
+        'product_id': product.p_id,
+        'name': product.p_name,
+        'updated_fields': list(updates.keys())
+    }
+
+def execute_delete_product(params):
+    """Delete a product"""
+    identifier = params.get('product_identifier', '').strip()
+    
+    if not identifier:
+        raise ValueError('Product identifier is required')
+    
+    # Find product
+    product = Product.query.filter_by(p_id=identifier, s_id=session['user_id']).first()
+    if not product:
+        product = Product.query.filter_by(p_name=identifier, s_id=session['user_id']).first()
+    
+    if not product:
+        raise ValueError(f'Product "{identifier}" not found')
+    
+    # Check if product is used in invoices
+    invoice_items = InvoiceItem.query.filter_by(p_id=product.p_id).all()
+    if invoice_items:
+        raise ValueError(f'Cannot delete product "{product.p_name}" because it is used in {len(invoice_items)} invoice(s)')
+    
+    product_name = product.p_name
+    db.session.delete(product)
+    db.session.commit()
+    
+    log_activity('product_deleted', f'Deleted product "{product_name}" via AI assistant')
+    
+    return {'product_name': product_name}
+
+def execute_create_customer(params):
+    """Create a new customer"""
+    name = params.get('name', '').strip()
+    email = params.get('email', '').strip()
+    phone = params.get('phone', '').strip()
+    address = params.get('address', '').strip()
+    
+    if not name or not email:
+        raise ValueError('Customer name and email are required')
+    
+    # Check if customer exists
+    existing = Customer.query.filter_by(c_email=email).first()
+    if existing:
+        raise ValueError(f'Customer with email {email} already exists')
+    
+    # Generate customer ID
+    customer_count = Customer.query.count()
+    customer_id = f"C{customer_count + 1:03d}"
+    
+    new_customer = Customer(
+        c_id=customer_id,
+        c_name=name,
+        c_email=email,
+        c_phone_no=phone,
+        c_address=address,
+        password=''
+    )
+    
+    db.session.add(new_customer)
+    db.session.commit()
+    
+    log_activity('customer_created', f'Created customer "{name}" via AI assistant')
+    
+    return {
+        'customer_id': customer_id,
+        'name': name,
+        'email': email
+    }
+
+def execute_list_customers(params):
+    """List customers with optional search"""
+    search_query = params.get('search_query', '').strip()
+    
+    query = Customer.query
+    
+    if search_query:
+        query = query.filter(
+            (Customer.c_name.ilike(f'%{search_query}%')) |
+            (Customer.c_email.ilike(f'%{search_query}%'))
+        )
+    
+    customers = query.all()
+    
+    return {
+        'count': len(customers),
+        'customers': [
+            {
+                'id': c.c_id,
+                'name': c.c_name,
+                'email': c.c_email,
+                'phone': c.c_phone_no,
+                'address': c.c_address
+            }
+            for c in customers
+        ]
+    }
+
+def execute_update_customer(params):
+    """Update an existing customer"""
+    identifier = params.get('customer_identifier', '').strip()
+    updates = params.get('updates', {})
+    
+    if not identifier:
+        raise ValueError('Customer identifier is required')
+    
+    # Find customer by ID, name, or email
+    customer = Customer.query.filter_by(c_id=identifier).first()
+    if not customer:
+        customer = Customer.query.filter_by(c_name=identifier).first()
+    if not customer:
+        customer = Customer.query.filter_by(c_email=identifier).first()
+    
+    if not customer:
+        raise ValueError(f'Customer "{identifier}" not found')
+    
+    # Apply updates
+    if 'name' in updates:
+        customer.c_name = updates['name']
+    if 'email' in updates:
+        customer.c_email = updates['email']
+    if 'phone' in updates:
+        customer.c_phone_no = updates['phone']
+    if 'address' in updates:
+        customer.c_address = updates['address']
+    
+    db.session.commit()
+    log_activity('customer_updated', f'Updated customer "{customer.c_name}" via AI assistant')
+    
+    return {
+        'customer_id': customer.c_id,
+        'name': customer.c_name,
+        'updated_fields': list(updates.keys())
+    }
+
+def execute_delete_customer(params):
+    """Delete a customer"""
+    identifier = params.get('customer_identifier', '').strip()
+    
+    if not identifier:
+        raise ValueError('Customer identifier is required')
+    
+    # Find customer
+    customer = Customer.query.filter_by(c_id=identifier).first()
+    if not customer:
+        customer = Customer.query.filter_by(c_name=identifier).first()
+    if not customer:
+        customer = Customer.query.filter_by(c_email=identifier).first()
+    
+    if not customer:
+        raise ValueError(f'Customer "{identifier}" not found')
+    
+    # Check if customer has invoices
+    invoices = Invoice.query.filter_by(c_id=customer.c_id).all()
+    if invoices:
+        raise ValueError(f'Cannot delete customer "{customer.c_name}" because they have {len(invoices)} invoice(s)')
+    
+    customer_name = customer.c_name
+    db.session.delete(customer)
+    db.session.commit()
+    
+    log_activity('customer_deleted', f'Deleted customer "{customer_name}" via AI assistant')
+    
+    return {'customer_name': customer_name}
+
+def execute_create_invoice(params):
+    """Create a new invoice"""
+    customer_identifier = params.get('customer_identifier', '').strip()
+    items = params.get('items', [])
+    tax = Decimal(str(params.get('tax', 0)))
+    
+    if not customer_identifier:
+        raise ValueError('Customer identifier is required')
+    
+    if not items:
+        raise ValueError('At least one item is required')
+    
+    # Find customer
+    customer = Customer.query.filter_by(c_id=customer_identifier).first()
+    if not customer:
+        customer = Customer.query.filter_by(c_name=customer_identifier).first()
+    if not customer:
+        customer = Customer.query.filter_by(c_email=customer_identifier).first()
+    
+    if not customer:
+        raise ValueError(f'Customer "{customer_identifier}" not found')
+    
+    # Process items
+    invoice_items = []
+    subtotal = Decimal('0')
+    
+    for item in items:
+        product_identifier = item.get('product_identifier', '').strip()
+        quantity = int(item.get('quantity', 1))
+        discount = Decimal(str(item.get('discount', 0)))
+        
+        # Find product
+        product = Product.query.filter_by(p_id=product_identifier, s_id=session['user_id']).first()
+        if not product:
+            product = Product.query.filter_by(p_name=product_identifier, s_id=session['user_id']).first()
+        
+        if not product:
+            raise ValueError(f'Product "{product_identifier}" not found')
+        
+        item_total = (product.p_price * quantity) - discount
+        subtotal += item_total
+        
+        invoice_items.append({
+            'product': product,
+            'quantity': quantity,
+            'discount': discount
+        })
+    
+    total = subtotal + tax
+    
+    # Create invoice
+    invoice_count = Invoice.query.count()
+    invoice_id = f"INV-{invoice_count + 1:03d}"
+    
+    new_invoice = Invoice(
+        invoice_no=invoice_id,
+        invoice_datetime=datetime.utcnow(),
+        status='pending',
+        tax=tax,
+        amount=total,
+        s_id=session['user_id'],
+        c_id=customer.c_id
+    )
+    
+    db.session.add(new_invoice)
+    db.session.flush()
+    
+    # Create invoice items
+    for item in invoice_items:
+        invoice_item = InvoiceItem(
+            invoice_no=new_invoice.invoice_no,
+            p_id=item['product'].p_id,
+            item_quantity=item['quantity'],
+            discount=item['discount']
+        )
+        db.session.add(invoice_item)
+    
+    db.session.commit()
+    
+    log_activity('invoice_created', f'Created invoice {invoice_id} for {customer.c_name} via AI assistant')
+    
+    return {
+        'invoice_id': invoice_id,
+        'customer_name': customer.c_name,
+        'total': float(total),
+        'items_count': len(invoice_items)
+    }
+
+def execute_list_invoices(params):
+    """List invoices with optional filters"""
+    status = params.get('status', '').strip().lower()
+    customer_identifier = params.get('customer_identifier', '').strip()
+    
+    query = Invoice.query.filter_by(s_id=session['user_id'])
+    
+    if status:
+        query = query.filter(Invoice.status == status)
+    
+    if customer_identifier:
+        # Find customer first
+        customer = Customer.query.filter_by(c_id=customer_identifier).first()
+        if not customer:
+            customer = Customer.query.filter_by(c_name=customer_identifier).first()
+        if not customer:
+            customer = Customer.query.filter_by(c_email=customer_identifier).first()
+        
+        if customer:
+            query = query.filter(Invoice.c_id == customer.c_id)
+    
+    invoices = query.order_by(Invoice.invoice_datetime.desc()).all()
+    
+    return {
+        'count': len(invoices),
+        'invoices': [
+            {
+                'id': inv.invoice_no,
+                'customer_name': inv.customer.c_name,
+                'date': inv.invoice_datetime.strftime('%Y-%m-%d'),
+                'status': inv.status,
+                'amount': float(inv.amount)
+            }
+            for inv in invoices
+        ]
+    }
+
+def execute_update_invoice(params):
+    """Update an invoice"""
+    identifier = params.get('invoice_identifier', '').strip()
+    updates = params.get('updates', {})
+    
+    if not identifier:
+        raise ValueError('Invoice identifier is required')
+    
+    # Find invoice
+    invoice = Invoice.query.filter_by(invoice_no=identifier, s_id=session['user_id']).first()
+    
+    if not invoice:
+        raise ValueError(f'Invoice "{identifier}" not found')
+    
+    old_status = invoice.status
+    
+    # Apply updates
+    if 'status' in updates:
+        new_status = updates['status'].lower()
+        invoice.status = new_status
+        
+        # Update product stock if status changed to/from paid
+        if old_status != 'paid' and new_status == 'paid':
+            for item in invoice.invoice_items:
+                product = item.product
+                product.p_stock = max(0, product.p_stock - item.item_quantity)
+        elif old_status == 'paid' and new_status != 'paid':
+            for item in invoice.invoice_items:
+                product = item.product
+                product.p_stock = product.p_stock + item.item_quantity
+    
+    if 'tax' in updates:
+        invoice.tax = Decimal(str(updates['tax']))
+        # Recalculate total
+        subtotal = sum((item.product.p_price * item.item_quantity) - item.discount for item in invoice.invoice_items)
+        invoice.amount = subtotal + invoice.tax
+    
+    db.session.commit()
+    log_activity('invoice_updated', f'Updated invoice {invoice.invoice_no} via AI assistant')
+    
+    return {
+        'invoice_id': invoice.invoice_no,
+        'updated_fields': list(updates.keys())
+    }
+
+def execute_delete_invoice(params):
+    """Delete an invoice"""
+    identifier = params.get('invoice_identifier', '').strip()
+    
+    if not identifier:
+        raise ValueError('Invoice identifier is required')
+    
+    # Find invoice
+    invoice = Invoice.query.filter_by(invoice_no=identifier, s_id=session['user_id']).first()
+    
+    if not invoice:
+        raise ValueError(f'Invoice "{identifier}" not found')
+    
+    invoice_id = invoice.invoice_no
+    db.session.delete(invoice)
+    db.session.commit()
+    
+    log_activity('invoice_deleted', f'Deleted invoice {invoice_id} via AI assistant')
+    
+    return {'invoice_id': invoice_id}
+
+def execute_get_stats(params):
+    """Get dashboard statistics"""
+    stat_type = params.get('stat_type', '').lower()
+    
+    stats = {}
+    
+    if not stat_type or stat_type in ['all', 'products', 'product']:
+        stats['total_products'] = Product.query.filter_by(s_id=session['user_id']).count()
+    
+    if not stat_type or stat_type in ['all', 'customers', 'customer']:
+        stats['total_customers'] = Customer.query.count()
+    
+    if not stat_type or stat_type in ['all', 'invoices', 'invoice']:
+        stats['total_invoices'] = Invoice.query.filter_by(s_id=session['user_id']).count()
+        stats['paid_invoices'] = Invoice.query.filter_by(s_id=session['user_id'], status='paid').count()
+        stats['pending_invoices'] = Invoice.query.filter_by(s_id=session['user_id'], status='pending').count()
+        stats['overdue_invoices'] = Invoice.query.filter_by(s_id=session['user_id'], status='overdue').count()
+    
+    if not stat_type or stat_type in ['all', 'revenue']:
+        paid_invoices = Invoice.query.filter_by(s_id=session['user_id'], status='paid').all()
+        pending_invoices = Invoice.query.filter_by(s_id=session['user_id'], status='pending').all()
+        overdue_invoices = Invoice.query.filter_by(s_id=session['user_id'], status='overdue').all()
+        
+        stats['revenue_collected'] = float(sum(inv.amount for inv in paid_invoices))
+        stats['revenue_pending'] = float(sum(inv.amount for inv in pending_invoices))
+        stats['revenue_overdue'] = float(sum(inv.amount for inv in overdue_invoices))
+        stats['total_revenue'] = stats['revenue_collected'] + stats['revenue_pending'] + stats['revenue_overdue']
+    
+    return stats
+
+def get_help_message():
+    """Return help message with example commands"""
+    return {
+        'message': """Here are some things I can help you with:
+
+**Products:**
+- "Add a new product called Laptop with price 50000 and stock 10"
+- "Show me all my products"
+- "Update the price of Laptop to 55000"
+- "Delete the product Laptop"
+
+**Customers:**
+- "Create a customer named John Doe with email john@example.com and phone 1234567890"
+- "Show me all customers"
+- "Update John Doe's phone to 9876543210"
+- "Delete customer John Doe"
+
+**Invoices:**
+- "Create an invoice for John Doe with 2 Laptops"
+- "Show me all pending invoices"
+- "Mark invoice INV-001 as paid"
+- "Show invoices for John Doe"
+
+**Statistics:**
+- "What's my total revenue?"
+- "How many pending invoices do I have?"
+- "Show me my statistics"
+
+Just ask me in natural language and I'll help you!"""
+    }
+
+def format_result(result):
+    """Format result data for display"""
+    if not result or not isinstance(result, dict):
+        return ''
+    
+    # Format product list
+    if 'products' in result:
+        products = result['products']
+        if products:
+            formatted = f"**Found {result['count']} product(s):**\n\n"
+            for p in products[:10]:  # Limit to 10
+                formatted += f"• **{p['name']}** (ID: {p['id']}) - ₹{p['price']:.2f} - Stock: {p['stock']}\n"
+            if len(products) > 10:
+                formatted += f"\n... and {len(products) - 10} more"
+            return formatted
+        else:
+            return "No products found."
+    
+    # Format customer list
+    if 'customers' in result:
+        customers = result['customers']
+        if customers:
+            formatted = f"**Found {result['count']} customer(s):**\n\n"
+            for c in customers[:10]:
+                formatted += f"• **{c['name']}** ({c['email']}) - {c['phone']}\n"
+            if len(customers) > 10:
+                formatted += f"\n... and {len(customers) - 10} more"
+            return formatted
+        else:
+            return "No customers found."
+    
+    # Format invoice list
+    if 'invoices' in result:
+        invoices = result['invoices']
+        if invoices:
+            formatted = f"**Found {result['count']} invoice(s):**\n\n"
+            for inv in invoices[:10]:
+                formatted += f"• **{inv['id']}** - {inv['customer_name']} - ₹{inv['amount']:.2f} - Status: {inv['status']}\n"
+            if len(invoices) > 10:
+                formatted += f"\n... and {len(invoices) - 10} more"
+            return formatted
+        else:
+            return "No invoices found."
+    
+    # Format statistics
+    if any(key in result for key in ['total_products', 'total_customers', 'total_invoices', 'revenue_collected']):
+        formatted = "**Your Statistics:**\n\n"
+        if 'total_products' in result:
+            formatted += f"📦 Products: {result['total_products']}\n"
+        if 'total_customers' in result:
+            formatted += f"👥 Customers: {result['total_customers']}\n"
+        if 'total_invoices' in result:
+            formatted += f"📄 Total Invoices: {result['total_invoices']}\n"
+        if 'paid_invoices' in result:
+            formatted += f"✅ Paid: {result['paid_invoices']}\n"
+        if 'pending_invoices' in result:
+            formatted += f"⏳ Pending: {result['pending_invoices']}\n"
+        if 'overdue_invoices' in result:
+            formatted += f"⚠️ Overdue: {result['overdue_invoices']}\n"
+        if 'revenue_collected' in result:
+            formatted += f"\n💰 Revenue Collected: ₹{result['revenue_collected']:,.2f}\n"
+        if 'revenue_pending' in result:
+            formatted += f"⏳ Revenue Pending: ₹{result['revenue_pending']:,.2f}\n"
+        if 'total_revenue' in result:
+            formatted += f"📊 Total Revenue: ₹{result['total_revenue']:,.2f}\n"
+        return formatted
+    
+    return ''
 
 @app.errorhandler(500)
 def handle_internal_error(error):
